@@ -1,8 +1,6 @@
 import dayjs from 'dayjs';
 import 'dayjs/locale/ro';
 
-export const DAY_LABELS = { 1: 'L', 2: 'Ma', 3: 'Mi', 4: 'J', 5: 'V', 6: 'S', 7: 'D' };
-
 export const MANUAL_LABELS = { stop: 'Oprit manual', pause: 'În pauză', play: 'Pornit manual', party: 'Petrecere pornită manual' };
 
 // Fișierele stocate au forma UUID__nume.ext; afișăm doar numele.

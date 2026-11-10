@@ -2,12 +2,10 @@ import React, { useState } from 'react';
 import {
   Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, TextField, Typography,
 } from '@mui/material';
-import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import FilePickerField from './FilePickerField';
-import OptionalTimePicker from './OptionalTimePicker';
 import SortableList from './SortableList';
-import { toDate } from './playerUtils';
-import { crossesMidnight, moveItem, partyDurationMinutes } from '../../hooks/usePlayer';
+import DateNavigator from './DateNavigator';
+import { moveItem } from '../../hooks/usePlayer';
 
 // Fiecare rând de fișier are un id propriu (cheie React și țintă la drag & drop).
 let rowCounter = 0;
@@ -16,26 +14,20 @@ const newRow = () => {
   return { id: `new-${rowCounter}`, file: '', imageMinutes: '' };
 };
 
-// Modală „Adaugă petrecere”: ziua, ora de început și de sfârșit (opționale, dar numai împreună) și fișierele ei.
-// Fără ore, petrecerea rulează doar manual, din „Pornește acum”.
+// Modală „Adaugă petrecere”: ziua și fișierele ei. Petrecerea rulează doar manual, din „Pornește acum”.
 // Petrecerea se adaugă în program (se salvează apoi cu „Salvează și aplică”).
 const AddPartyDialog = ({ onClose, onAdd, defaultDate, library, filesByName }) => {
   const [date, setDate] = useState(defaultDate);
-  const [start, setStart] = useState('');
-  const [end, setEnd] = useState('');
   const [files, setFiles] = useState(() => [newRow()]);
 
   const isImage = (fileName) => !!filesByName.get(fileName)?.image;
-  const timesDiffer = partyDurationMinutes(start, end) !== null;
-  const noTimes = !start && !end;
-  const timesValid = noTimes || (!!start && !!end && timesDiffer);
-  const valid = !!date && timesValid && files.length > 0 && files.every((item) => item.file);
+  const valid = !!date && files.length > 0 && files.every((item) => item.file);
 
   const updateFile = (index, patch) => setFiles((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
 
   const submit = () => {
     if (!valid) return;
-    onAdd({ date, start, end, files: files.map(({ file, imageMinutes }) => ({ file, imageMinutes })) });
+    onAdd({ date, files: files.map(({ file, imageMinutes }) => ({ file, imageMinutes })) });
     onClose();
   };
 
@@ -44,33 +36,9 @@ const AddPartyDialog = ({ onClose, onAdd, defaultDate, library, filesByName }) =
       <DialogTitle>Adaugă petrecere</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2.5}>
-          <Stack direction="row" spacing={1.5} useFlexGap flexWrap="wrap" alignItems="flex-start">
-            <DatePicker
-              label="Ziua"
-              value={toDate(date)}
-              onChange={(value) => {
-                if (value && value.isValid()) setDate(value.format('YYYY-MM-DD'));
-              }}
-              slotProps={{ textField: { size: 'small' } }}
-            />
-            <OptionalTimePicker label="Ora de început" value={start} onChange={setStart} />
-            <Box>
-              <OptionalTimePicker label="Ora de sfârșit" value={end} onChange={setEnd} />
-              {!noTimes && (!start || !end) && (
-                <Typography variant="caption" color="error" sx={{ display: 'block' }}>
-                  Completează ambele ore sau lasă-le pe amândouă goale.
-                </Typography>
-              )}
-              {start && end && !timesDiffer && (
-                <Typography variant="caption" color="error" sx={{ display: 'block' }}>
-                  Ora de sfârșit trebuie să fie diferită de ora de început.
-                </Typography>
-              )}
-              {crossesMidnight(start, end) && (
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>se termină a doua zi</Typography>
-              )}
-            </Box>
-          </Stack>
+          <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+            <DateNavigator label="Ziua" value={date} onChange={setDate} />
+          </Box>
 
           <Box>
             <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>Fișiere</Typography>

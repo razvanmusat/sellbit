@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Box, Button, IconButton, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteIcon from '@mui/icons-material/Delete';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
@@ -7,21 +7,6 @@ import FilePickerField from './FilePickerField';
 import SortableList from './SortableList';
 import InfoButton from './InfoButton';
 import { DEFAULT_CLIPS_INFO } from './tabInfo';
-import { DAY_LABELS } from './playerUtils';
-import { ALL_DAYS } from '../../hooks/usePlayer';
-
-// Butoane de zi „în relief”: ridicate când nu sunt alese, apăsate și pline cu culoarea principală când sunt alese.
-const DAY_BUTTON_SX = (theme) => ({
-  width: 40, height: 40, p: 0, fontWeight: 700, fontSize: '0.95rem', textTransform: 'none',
-  color: 'text.secondary', bgcolor: 'background.paper',
-  boxShadow: `0 2px 4px ${theme.palette.mode === 'dark' ? 'rgba(0,0,0,0.6)' : 'rgba(0,0,0,0.3)'}, inset 0 1px 0 rgba(255,255,255,0.35)`,
-  '&:hover': { bgcolor: 'action.hover' },
-  '&.Mui-selected': {
-    color: 'primary.contrastText', bgcolor: 'primary.main',
-    boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.45)',
-    '&:hover': { bgcolor: 'primary.dark' },
-  },
-});
 
 const DefaultClipsTab = ({ program, library, filesByName, offline, commandBusy, onAdd, onUpdate, onRemove, onMove, onQuickRun }) => {
   const isImage = (fileName) => !!filesByName.get(fileName)?.image;
@@ -48,7 +33,7 @@ const DefaultClipsTab = ({ program, library, filesByName, offline, commandBusy, 
         <InfoButton info={DEFAULT_CLIPS_INFO} />
       </Stack>
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
-        Rulează în ordinea de mai jos, în timpul programului de lucru, în zilele bifate, când nu e petrecere.
+        Rulează în ordinea de mai jos, în timpul programului de lucru (zilele și orele din tabul „Program de lucru”), când nu rulează o petrecere.
         Ordinea se schimbă trăgând de mânerul din stânga unui rând. La poze alegi câte minute stau pe ecran (gol = 10 secunde).
       </Typography>
 
@@ -70,15 +55,6 @@ const DefaultClipsTab = ({ program, library, filesByName, offline, commandBusy, 
                   library={library}
                   onChange={(value) => onUpdate(index, { file: value })}
                 />
-                <ToggleButtonGroup
-                  value={item.days}
-                  onChange={(_, value) => onUpdate(index, { days: value })}
-                  sx={{ gap: 0.75, '& .MuiToggleButtonGroup-grouped': { border: 0, borderRadius: '8px !important', m: 0 } }}
-                >
-                  {ALL_DAYS.map((day) => (
-                    <ToggleButton key={day} value={day} sx={DAY_BUTTON_SX}>{DAY_LABELS[day]}</ToggleButton>
-                  ))}
-                </ToggleButtonGroup>
                 {isImage(item.file) && (
                   <TextField
                     size="small"

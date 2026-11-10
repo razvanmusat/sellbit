@@ -23,7 +23,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,7 +33,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sellbit.domain.player.PlayerDTOs.CommandRequest;
+import com.sellbit.domain.player.PlayerDTOs.DayHours;
 import com.sellbit.domain.player.PlayerDTOs.DefaultItem;
+import com.sellbit.domain.player.PlayerDTOs.DeleteResult;
 import com.sellbit.domain.player.PlayerDTOs.FileFolderRequest;
 import com.sellbit.domain.player.PlayerDTOs.FolderRequest;
 import com.sellbit.domain.player.PlayerDTOs.FolderState;
@@ -58,7 +59,7 @@ public class PlayerService {
 
     private static final Set<String> COMMANDS = Set.of("play", "pause", "stop", "next", "party", "quick");
     private static final int QUICK_MAX_FILES = 50;
-    private static final Pattern PARTY_ID = Pattern.compile("^\\d{4}-\\d{2}-\\d{2} (([01]\\d|2[0-3]):[0-5]\\d|#[1-9]\\d*)$");
+    private static final Pattern PARTY_ID = Pattern.compile("^\\d{4}-\\d{2}-\\d{2} #[1-9]\\d*$");
     private static final Pattern TIME = Pattern.compile("^([01]\\d|2[0-3]):[0-5]\\d$");
 
     private static final int DEFAULT_MAX_ATTEMPTS = 3;
@@ -98,13 +99,13 @@ public class PlayerService {
         ensureDirectory();
         Path file = playerDir.resolve(PROGRAM_FILE);
         if (!Files.isRegularFile(file)) {
-            return new Program(null, null, null, null, List.of(), List.of());
+            return new Program(List.of(), null, null, List.of(), List.of());
         }
         try {
-            Program program = mapper.readValue(Files.readAllBytes(file), Program.class);
+            JsonNode node = mapper.readTree(Files.readAllBytes(file));
+            Program program = mapper.treeToValue(node, Program.class);
             return new Program(
-                    program.open(),
-                    program.close(),
+                    program.schedule() != null ? program.schedule() : legacySchedule(node),
                     program.stopImage(),
                     program.stopImages(),
                     program.defaultClips() == null ? List.of() : program.defaultClips(),
@@ -112,6 +113,20 @@ public class PlayerService {
         } catch (IOException ex) {
             throw new RuntimeException("ERROR.PLAYER.PROGRAM_UNREADABLE");
         }
+    }
+
+    /** Programul vechi (fisier salvat inainte de programul pe zile) avea o singura ora de deschidere si de inchidere, valabile in toate zilele. */
+    private List<DayHours> legacySchedule(JsonNode node) {
+        JsonNode open = node.get("open");
+        JsonNode close = node.get("close");
+        if (open == null || close == null || !open.isTextual() || !close.isTextual()) {
+            return List.of();
+        }
+        List<DayHours> days = new ArrayList<>();
+        for (int day = 1; day <= 7; day++) {
+            days.add(new DayHours(day, open.asText(), close.asText()));
+        }
+        return days;
     }
 
     /**
@@ -240,6 +255,83 @@ public class PlayerService {
         }
     }
 
+    // --------------------------------------------------------------- stergere
+
+    /**
+     * Sterge un fisier din folderul player si il scoate din program.json: din clipurile implicite, din pozele de fundal
+     * si din petreceri (o petrecere ramasa fara fisiere se sterge si ea). Daca programul s-a schimbat, anunta agentul.
+     * Programul se scrie inaintea stergerii fisierului, ca agentul sa nu mai caute un fisier care nu exista.
+     */
+    public synchronized DeleteResult deleteFile(String fileName) {
+        String name = cleanStoredName(fileName);
+        if (PROGRAM_FILE.equals(name)) {
+            throw new RuntimeException("ERROR.UPLOAD.INVALID_NAME");
+        }
+        ensureDirectory();
+        Path file = playerDir.resolve(name).normalize();
+        if (!file.startsWith(playerDir) || !Files.isRegularFile(file)) {
+            throw new RuntimeException("ERROR.UPLOAD.NOT_FOUND");
+        }
+
+        boolean programUpdated = removeFromProgram(name);
+
+        try {
+            Files.delete(file);
+        } catch (IOException ex) {
+            throw new RuntimeException("ERROR.UPLOAD.DELETE_FAILED");
+        }
+        if (!programUpdated) {
+            return new DeleteResult(false, false, null);
+        }
+
+        try {
+            sync();
+            return new DeleteResult(true, true, null);
+        } catch (RuntimeException ex) {
+            return new DeleteResult(true, false, ex.getMessage());
+        }
+    }
+
+    /** Scoate numele din program.json (daca exista si il foloseste). Intoarce true daca a scris programul. */
+    private boolean removeFromProgram(String name) {
+        if (!Files.isRegularFile(playerDir.resolve(PROGRAM_FILE))) {
+            return false;
+        }
+        Program program = getProgram();
+
+        List<StopItem> stopImages = program.stopImages() == null ? null : program.stopImages().stream()
+                .filter(item -> !Objects.equals(item.file(), name))
+                .toList();
+        if (stopImages != null && stopImages.isEmpty() && !program.stopImages().isEmpty()) {
+            stopImages = null;
+        }
+        List<Party> parties = new ArrayList<>();
+        for (Party party : program.parties()) {
+            List<PartyFile> files = party.files();
+            boolean usesFile = files != null && files.stream().anyMatch(file -> Objects.equals(file.file(), name));
+            if (!usesFile) {
+                parties.add(party);
+                continue;
+            }
+            List<PartyFile> remaining = files.stream().filter(file -> !Objects.equals(file.file(), name)).toList();
+            if (!remaining.isEmpty()) {   // petrecerea ramasa fara fisiere nu se mai pastreaza
+                parties.add(new Party(party.date(), remaining));
+            }
+        }
+
+        Program cleaned = new Program(
+                program.schedule(),
+                Objects.equals(program.stopImage(), name) ? null : program.stopImage(),
+                stopImages,
+                program.defaultClips().stream().filter(item -> !Objects.equals(item.file(), name)).toList(),
+                List.copyOf(parties));
+        if (cleaned.equals(program)) {
+            return false;
+        }
+        writeProgram(cleaned);
+        return true;
+    }
+
     /** Inlocuieste numele in program.json (daca exista si il foloseste). Intoarce true daca a scris programul. */
     private boolean replaceInProgram(String oldName, String newName) {
         if (!Files.isRegularFile(playerDir.resolve(PROGRAM_FILE))) {
@@ -247,8 +339,7 @@ public class PlayerService {
         }
         Program program = getProgram();
         Program renamed = new Program(
-                program.open(),
-                program.close(),
+                program.schedule(),
                 Objects.equals(program.stopImage(), oldName) ? newName : program.stopImage(),
                 program.stopImages() == null ? null : program.stopImages().stream()
                         .map(item -> new StopItem(Objects.equals(item.file(), oldName) ? newName : item.file(), item.imageSeconds()))
@@ -256,11 +347,11 @@ public class PlayerService {
                 program.defaultClips().stream()
                         .map(item -> new DefaultItem(
                                 Objects.equals(item.file(), oldName) ? newName : item.file(),
-                                item.days(), item.order(), item.imageSeconds()))
+                                item.order(), item.imageSeconds()))
                         .toList(),
                 program.parties().stream()
                         .map(party -> new Party(
-                                party.date(), party.start(), party.durationMinutes(),
+                                party.date(),
                                 party.files() == null ? null : party.files().stream()
                                         .map(file -> new PartyFile(
                                                 Objects.equals(file.file(), oldName) ? newName : file.file(),
@@ -622,8 +713,7 @@ public class PlayerService {
             throw new RuntimeException("ERROR.PLAYER.PROGRAM_REQUIRED");
         }
 
-        requireTime(input.open());
-        requireTime(input.close());
+        List<DayHours> schedule = validateSchedule(input.schedule());
 
         String stopImage = input.stopImage() == null || input.stopImage().isBlank() ? null : input.stopImage();
         if (stopImage != null) {
@@ -653,7 +743,7 @@ public class PlayerService {
                 }
                 requireFileName(item.file());
                 requireImageSeconds(item.imageSeconds());
-                defaults.add(new DefaultItem(item.file(), normalizeDays(item.days()), item.order(), item.imageSeconds()));
+                defaults.add(new DefaultItem(item.file(), item.order(), item.imageSeconds()));
             }
         }
 
@@ -663,19 +753,7 @@ public class PlayerService {
                 if (party == null) {
                     throw new RuntimeException("ERROR.PLAYER.INVALID_DATE");
                 }
-                requireDate(party.date());
-                // ora de inceput si durata (sfarsitul) sunt optionale, dar numai impreuna: fara ele petrecerea ruleaza doar manual
-                boolean hasStart = party.start() != null;
-                boolean hasDuration = party.durationMinutes() != null;
-                if (hasStart != hasDuration) {
-                    throw new RuntimeException(hasStart ? "ERROR.PLAYER.INVALID_DURATION" : "ERROR.PLAYER.INVALID_TIME");
-                }
-                if (hasStart) {
-                    requireTime(party.start());
-                    if (party.durationMinutes() <= 0) {
-                        throw new RuntimeException("ERROR.PLAYER.INVALID_DURATION");
-                    }
-                }
+                requireDate(party.date());   // petrecerea are doar data si ruleaza doar manual
                 if (party.files() == null || party.files().isEmpty()) {
                     throw new RuntimeException("ERROR.PLAYER.PARTY_FILES_REQUIRED");
                 }
@@ -688,11 +766,28 @@ public class PlayerService {
                     requireImageSeconds(file.imageSeconds());
                     files.add(new PartyFile(file.file(), file.order(), file.imageSeconds()));
                 }
-                parties.add(new Party(party.date(), party.start(), party.durationMinutes(), files));
+                parties.add(new Party(party.date(), files));
             }
         }
 
-        return new Program(input.open(), input.close(), stopImage, stopImages.isEmpty() ? null : stopImages, defaults, parties);
+        return new Program(schedule, stopImage, stopImages.isEmpty() ? null : stopImages, defaults, parties);
+    }
+
+    /** Programul pe zile: fiecare zi (1-7) cel mult o data, cu ora de deschidere si de inchidere; o zi care lipseste e inchisa. */
+    private List<DayHours> validateSchedule(List<DayHours> input) {
+        if (input == null) {
+            throw new RuntimeException("ERROR.PLAYER.INVALID_DAYS");
+        }
+        java.util.TreeMap<Integer, DayHours> byDay = new java.util.TreeMap<>();
+        for (DayHours item : input) {
+            if (item == null || item.day() == null || item.day() < 1 || item.day() > 7 || byDay.containsKey(item.day())) {
+                throw new RuntimeException("ERROR.PLAYER.INVALID_DAYS");
+            }
+            requireTime(item.open());
+            requireTime(item.close());
+            byDay.put(item.day(), new DayHours(item.day(), item.open(), item.close()));
+        }
+        return new ArrayList<>(byDay.values());
     }
 
     private void requireTime(String value) {
@@ -722,20 +817,6 @@ public class PlayerService {
         if (seconds != null && seconds <= 0) {
             throw new RuntimeException("ERROR.PLAYER.INVALID_IMAGE_SECONDS");
         }
-    }
-
-    private List<Integer> normalizeDays(List<Integer> days) {
-        if (days == null || days.isEmpty()) {
-            throw new RuntimeException("ERROR.PLAYER.INVALID_DAYS");
-        }
-        TreeSet<Integer> sorted = new TreeSet<>();
-        for (Integer day : days) {
-            if (day == null || day < 1 || day > 7) {
-                throw new RuntimeException("ERROR.PLAYER.INVALID_DAYS");
-            }
-            sorted.add(day);
-        }
-        return new ArrayList<>(sorted);
     }
 
     private void ensureDirectory() {

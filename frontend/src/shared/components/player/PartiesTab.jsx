@@ -1,43 +1,35 @@
 import React, { useState } from 'react';
-import dayjs from 'dayjs';
 import { Alert, Box, Button, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material';
-import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import AddIcon from '@mui/icons-material/Add';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import DeleteIcon from '@mui/icons-material/Delete';
 import FilePickerField from './FilePickerField';
-import OptionalTimePicker from './OptionalTimePicker';
 import SortableList from './SortableList';
 import AddPartyDialog from './AddPartyDialog';
 import QuickRunDialog from './QuickRunDialog';
 import InfoButton from './InfoButton';
 import { PARTIES_INFO } from './tabInfo';
-import { toDate } from './playerUtils';
-import { compareParties, crossesMidnight, displayDate } from '../../hooks/usePlayer';
+import DateNavigator from './DateNavigator';
+import { compareParties, displayDate } from '../../hooks/usePlayer';
 
-// Orele sunt înguste (jumătate din lățimea implicită), iar numele fișierului se vede mai mare și bold.
-const TIME_FIELD_WIDTH = 150;
+// Numele fișierului se vede mai mare și bold.
 const FILE_TEXT_STYLE = { fontSize: '1.1rem', fontWeight: 700 };
 
 const startTooltip = (saved, offline) => {
   if (!saved) return 'Salvează programul ca să poți porni petrecerea.';
   if (offline) return 'Playerul nu răspunde.';
-  return 'Pornește petrecerea acum, ca un clip implicit: ignoră doar ora ei de început și de sfârșit. Următoarea petrecere programată pornește singură la ora ei, iar la închiderea programului playerul se oprește. Se oprește și cu Stop.';
+  return 'Pornește petrecerea acum, ca un clip implicit. La închiderea programului playerul se oprește. Se oprește și cu Stop.';
 };
 
 const PartiesTab = ({
   program, library, filesByName, offline, commandBusy, isPartySaved, day, onDayChange,
-  onAddParty, onQuickRun, onUpdateParty, onRemoveParty, onStartParty,
+  onAddParty, onQuickRun, onRemoveParty, onStartParty,
   onAddFile, onUpdateFile, onRemoveFile, onMoveFile,
 }) => {
   const [dialog, setDialog] = useState(null); // 'add' | 'quick'
   const isImage = (fileName) => !!filesByName.get(fileName)?.image;
 
-  const shiftDay = (delta) => onDayChange(dayjs(day).add(delta, 'day').format('YYYY-MM-DD'));
-
-  // Doar petrecerile zilei alese, crescător după ora de început; indexul din program rămâne cel real.
+  // Doar petrecerile zilei alese; indexul din program rămâne cel real.
   const dayParties = program.parties
     .map((party, index) => ({ party, index }))
     .filter(({ party }) => party.date === day)
@@ -49,26 +41,6 @@ const PartiesTab = ({
     return (
       <Paper key={party.id} variant="outlined" sx={{ p: 1.5 }}>
         <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start', flexWrap: { xs: 'wrap', md: 'nowrap' } }}>
-          <Box sx={{ flexShrink: 0 }}>
-            <Stack direction="row" spacing={1}>
-              <OptionalTimePicker
-                label="Ora de început"
-                value={party.start}
-                onChange={(start) => onUpdateParty(partyIndex, { start })}
-                sx={{ width: TIME_FIELD_WIDTH }}
-              />
-              <OptionalTimePicker
-                label="Ora de sfârșit"
-                value={party.end}
-                onChange={(end) => onUpdateParty(partyIndex, { end })}
-                sx={{ width: TIME_FIELD_WIDTH }}
-              />
-            </Stack>
-            {crossesMidnight(party.start, party.end) && (
-              <Typography variant="caption" color="text.secondary">se termină a doua zi</Typography>
-            )}
-          </Box>
-
           <Box sx={{ flex: 1, minWidth: { xs: '100%', md: 0 } }}>
             {party.files.length === 0 ? (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.5 }}>
@@ -142,21 +114,7 @@ const PartiesTab = ({
     <Box>
       <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1 }}>
         <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1, minWidth: 100 }}>Petreceri</Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-          <Tooltip title="Ziua anterioară">
-            <IconButton aria-label="Ziua anterioară" onClick={() => shiftDay(-1)}><ChevronLeftIcon /></IconButton>
-          </Tooltip>
-          <DatePicker
-            value={toDate(day)}
-            onChange={(value) => {
-              if (value && value.isValid()) onDayChange(value.format('YYYY-MM-DD'));
-            }}
-            slotProps={{ textField: { size: 'small', sx: { width: 180 }, inputProps: { 'aria-label': 'Ziua afișată' } } }}
-          />
-          <Tooltip title="Ziua următoare">
-            <IconButton aria-label="Ziua următoare" onClick={() => shiftDay(1)}><ChevronRightIcon /></IconButton>
-          </Tooltip>
-        </Box>
+        <DateNavigator value={day} onChange={onDayChange} />
         <Box sx={{ flex: 1, display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
           <Button size="small" startIcon={<AddIcon />} onClick={() => setDialog('add')}>Adaugă petrecere</Button>
           <Tooltip title="Alege fișiere din foldere și rulează-le acum, fără să adaugi o petrecere în program.">

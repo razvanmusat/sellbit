@@ -37,10 +37,10 @@ const PlayerPage = () => {
     toast, closeToast,
     reload, sendCommand, startParty, startQuick, isPartySaved, uploadFiles, deleteFile, renameFile,
     createFolder, renameFolder, deleteFolder, moveFile,
-    setProgramField,
+    updateScheduleDay,
     addStopImage, updateStopImage, removeStopImage, moveStopImage,
     addDefault, updateDefault, removeDefault, moveDefault,
-    addParty, updateParty, removeParty,
+    addParty, removeParty,
     addPartyFile, updatePartyFile, removePartyFile, movePartyFile,
     saveProgram,
   } = usePlayer();
@@ -67,7 +67,7 @@ const PlayerPage = () => {
           <WorkingHoursTab
             program={program}
             library={library}
-            onChange={setProgramField}
+            onChangeDay={updateScheduleDay}
             onAddStop={addStopImage}
             onUpdateStop={updateStopImage}
             onRemoveStop={removeStopImage}
@@ -102,7 +102,6 @@ const PlayerPage = () => {
             onDayChange={setPartyDay}
             onAddParty={addParty}
             onQuickRun={startQuick}
-            onUpdateParty={updateParty}
             onRemoveParty={removeParty}
             onStartParty={startParty}
             onAddFile={addPartyFile}

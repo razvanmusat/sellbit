@@ -5,6 +5,7 @@ import { getFriendlyErrorMessage } from '../utils/errorHandler';
 
 export const PLAYER_FOLDER = 'player';
 export const ALL_DAYS = [1, 2, 3, 4, 5, 6, 7];
+export const DAY_NAMES = { 1: 'Luni', 2: 'Marți', 3: 'Miercuri', 4: 'Joi', 5: 'Vineri', 6: 'Sâmbătă', 7: 'Duminică' };
 export const TOAST_MS = 4000;
 
 export const STATUS_POLL_MS = 5000;
@@ -20,7 +21,10 @@ const COMMAND_LABELS = {
   next: 'Următorul fișier trimis.',
 };
 
-const EMPTY_PROGRAM = { open: '', close: '', stopImages: [], defaultClips: [], parties: [] };
+// Programul de lucru: un rând pe zi (1 = luni ... 7 = duminică). O zi nebifată (enabled false) e închisă.
+const emptySchedule = () => ALL_DAYS.map((day) => ({ day, enabled: false, open: '', close: '' }));
+
+const EMPTY_PROGRAM = { schedule: emptySchedule(), stopImages: [], defaultClips: [], parties: [] };
 
 // program.json și fișierele temporare nu sunt clipuri, nu le arătăm în listă.
 const isHiddenFile = (file) => file.fileName === 'program.json' || file.fileName.startsWith('.');
@@ -44,56 +48,19 @@ const minutesToSeconds = (minutes) => {
   return Number.isNaN(parsed) ? undefined : Math.round(parsed * 60);
 };
 
-// Petrecerea se scrie în interfață cu oră de început și oră de sfârșit; agentul primește începutul și durata în minute.
-const timeToMinutes = (value) => {
-  const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
-  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
-};
-
-const minutesToTime = (total) => {
-  const wrapped = ((total % 1440) + 1440) % 1440;
-  return `${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`;
-};
-
-// Durata dintre început și sfârșit; dacă sfârșitul e mai mic, petrecerea trece peste miezul nopții.
-// Intoarce null dacă o oră lipsește sau cele două ore sunt la fel.
-export const partyDurationMinutes = (start, end) => {
-  const from = timeToMinutes(start);
-  const to = timeToMinutes(end);
-  if (from === null || to === null || from === to) return null;
-  return (to - from + 1440) % 1440;
-};
-
-export const crossesMidnight = (start, end) => {
-  const from = timeToMinutes(start);
-  const to = timeToMinutes(end);
-  return from !== null && to !== null && to < from;
-};
-
-// Petrecerile fără ore (nici început, nici sfârșit: rulează doar manual) vin primele, indiferent de zi.
-// Restul se ordonează crescător: după zi, apoi după ora de început (la egalitate, după ora de sfârșit).
-// Cele cu o singură oră completată (încă în lucru) vin ultimele în zi. Sortarea e stabilă.
-const timeKey = (value) => value || '99:99';
-export const isManualParty = (party) => !party.start && !party.end;
-export const compareParties = (a, b) => (
-  (Number(isManualParty(b)) - Number(isManualParty(a)))
-  || String(a.date || '').localeCompare(String(b.date || ''))
-  || timeKey(a.start).localeCompare(timeKey(b.start))
-  || timeKey(a.end).localeCompare(timeKey(b.end))
-);
-
-// Id-ul petrecerii pe care îl cunoaște agentul: „data ora de început” sau, la petrecerea fără ore,
-// „data #N” (N = a câta petrecere fără ore din acea zi, în ordinea din programul salvat).
+// Id-ul petrecerii pe care îl cunoaște agentul: „data #N” (N = a câta petrecere din acea zi, în ordinea din programul salvat).
 // savedParties = petrecerile salvate, în ordinea în care le-a primit agentul.
 export const partyId = (party, savedParties) => {
-  if (party.start) return `${party.date} ${party.start}`;
   const signature = partySignature(party);
-  const sameDay = savedParties.filter((item) => isManualParty(item) && item.date === party.date);
+  const sameDay = savedParties.filter((item) => item.date === party.date);
   const index = sameDay.findIndex((item) => partySignature(item) === signature);
   return `${party.date} #${index + 1}`;
 };
 
-const partySignature = (party) => JSON.stringify([party.date, party.start, party.end, party.files.map((file) => file.file)]);
+const partySignature = (party) => JSON.stringify([party.date, party.files.map((file) => file.file)]);
+
+// Petrecerile se ordonează după dată; la aceeași dată rămâne ordinea din listă (sortarea e stabilă).
+export const compareParties = (a, b) => String(a.date || '').localeCompare(String(b.date || ''));
 
 export const displayDate = (value) => String(value || '').split('-').reverse().join('.');
 
@@ -127,15 +94,25 @@ export const renameReferences = (program, oldName, newName) => ({
   })),
 });
 
-const endTime = (start, durationMinutes) => {
-  const from = timeToMinutes(start);
-  const duration = Number(durationMinutes);
-  return from !== null && Number.isFinite(duration) && duration > 0 ? minutesToTime(from + duration) : '';
-};
+// După ștergerea unui fișier, referințele lui dispar din starea locală (inclusiv cele nesalvate), la fel ca pe server:
+// din pozele de fundal, din clipurile implicite și din petreceri; o petrecere rămasă fără fișiere dispare și ea.
+export const removeReferences = (program, fileName) => ({
+  ...program,
+  stopImages: program.stopImages.filter((item) => item.file !== fileName),
+  defaultClips: program.defaultClips.filter((item) => item.file !== fileName),
+  parties: program.parties
+    .map((party) => ({ ...party, files: party.files.filter((file) => file.file !== fileName) }))
+    .filter((party) => party.files.length > 0),
+});
+
+// Programul de lucru de pe server (zile cu ore) devine cele 7 rânduri din interfață.
+const toEditableSchedule = (schedule) => emptySchedule().map((row) => {
+  const found = (schedule || []).find((item) => item.day === row.day);
+  return found ? { day: row.day, enabled: true, open: found.open || '', close: found.close || '' } : row;
+});
 
 export const toEditable = (program) => ({
-  open: program?.open || '',
-  close: program?.close || '',
+  schedule: toEditableSchedule(program?.schedule),
   // pozele de fundal: lista stopImages, sau (program vechi) o singură poză stopImage; secunde pe ecran direct în secunde
   stopImages: (program?.stopImages?.length
     ? program.stopImages
@@ -144,14 +121,11 @@ export const toEditable = (program) => ({
   defaultClips: sortByOrder(program?.default || []).map((item) => ({
     id: newId(),
     file: item.file || '',
-    days: item.days || [...ALL_DAYS],
     imageMinutes: secondsToMinutes(item.imageSeconds),
   })),
   parties: [...(program?.parties || [])].sort(compareParties).map((party) => ({
     id: newId(),
     date: party.date || '',
-    start: party.start || '',
-    end: endTime(party.start, party.durationMinutes),
     files: sortByOrder(party.files || []).map((file) => ({
       id: newId(),
       file: file.file || '',
@@ -169,8 +143,9 @@ const secondsFor = (fileName, minutes, filesByName) => {
 
 // `order` se calculează din poziția în listă (1, 2, 3...).
 export const toPayload = (program, filesByName) => ({
-  open: program.open,
-  close: program.close,
+  schedule: program.schedule
+    .filter((row) => row.enabled)
+    .map((row) => ({ day: row.day, open: row.open, close: row.close })),
   // cu o singură poză, secundele nu contează (rămâne permanent) și nu se trimit
   stopImages: program.stopImages.length
     ? program.stopImages.map((item) => ({
@@ -180,14 +155,11 @@ export const toPayload = (program, filesByName) => ({
     : undefined,
   default: program.defaultClips.map((item, index) => ({
     file: item.file,
-    days: item.days,
     order: index + 1,
     imageSeconds: secondsFor(item.file, item.imageMinutes, filesByName),
   })),
   parties: [...program.parties].sort(compareParties).map((party) => ({
     date: party.date,
-    start: party.start || undefined,
-    durationMinutes: partyDurationMinutes(party.start, party.end) ?? undefined,
     files: party.files.map((file, index) => ({
       file: file.file,
       order: index + 1,
@@ -450,12 +422,30 @@ export function usePlayer() {
     if (allOk) notify(list.length === 1 ? 'Fișier încărcat!' : `${list.length} fișiere încărcate!`);
   };
 
+  // Șterge fișierul; serverul îl scoate și din program (clipuri implicite, petreceri, poze de fundal) și anunță agentul.
   const deleteFile = async (file) => {
     try {
-      await UploadService.delete(file.fileName, PLAYER_FOLDER);
+      const baseline = await readSyncBaseline();
+      const result = await PlayerService.deleteFile(file.fileName);
+      setProgram((prev) => removeReferences(prev, file.fileName));
+      setSavedParties((prev) => removeReferences({ stopImages: [], defaultClips: [], parties: prev }, file.fileName).parties);
       await loadFiles();
       await loadFolders();
-      notify('Fișier șters! Dacă era folosit în program, scoate-l din program și salvează.', 'warning');
+
+      if (!result.programUpdated) {
+        notify('Fișier șters.');
+      } else if (!result.synced) {
+        notify(
+          `Fișier șters și scos din program. Playerul nu a răspuns (${getFriendlyErrorMessage(result.message)}). Îl preia singur la următoarea conectare.`,
+          'warning'
+        );
+      } else if (!baseline.known) {
+        notify('Fișier șters și scos din program. Nu pot confirma aplicarea pe player.', 'warning');
+      } else {
+        syncToken.current += 1;
+        notify('Fișier șters și scos din program. Se actualizează programul pe player...', 'info');
+        awaitSync(baseline.marker, syncToken.current).catch(() => {});
+      }
     } catch (error) {
       showError(error);
     }
@@ -516,7 +506,11 @@ export function usePlayer() {
 
   // ---- program
 
-  const setProgramField = (key, value) => setProgram((prev) => ({ ...prev, [key]: value }));
+  // Programul unei zile: bifat/nebifat și orele de deschidere și de închidere.
+  const updateScheduleDay = (day, patch) => setProgram((prev) => ({
+    ...prev,
+    schedule: prev.schedule.map((row) => (row.day === day ? { ...row, ...patch } : row)),
+  }));
 
   const addStopImage = () => setProgram((prev) => ({ ...prev, stopImages: [...prev.stopImages, { id: newId(), file: '', seconds: '' }] }));
   const updateStopImage = (index, patch) => setProgram((prev) => ({ ...prev, stopImages: replaceAt(prev.stopImages, index, patch) }));
@@ -525,24 +519,21 @@ export function usePlayer() {
 
   const addDefault = () => setProgram((prev) => ({
     ...prev,
-    defaultClips: [...prev.defaultClips, { id: newId(), file: '', days: [...ALL_DAYS], imageMinutes: '' }],
+    defaultClips: [...prev.defaultClips, { id: newId(), file: '', imageMinutes: '' }],
   }));
   const updateDefault = (index, patch) => setProgram((prev) => ({ ...prev, defaultClips: replaceAt(prev.defaultClips, index, patch) }));
   const removeDefault = (index) => setProgram((prev) => ({ ...prev, defaultClips: removeAt(prev.defaultClips, index) }));
   const moveDefault = (from, to) => setProgram((prev) => ({ ...prev, defaultClips: moveItem(prev.defaultClips, from, to) }));
 
-  // Petrecerea completată în modala „Adaugă petrecere”: { date, start, end, files: [{ file, imageMinutes }] }.
+  // Petrecerea completată în modala „Adaugă petrecere”: { date, files: [{ file, imageMinutes }] }.
   const addParty = (party) => setProgram((prev) => ({
     ...prev,
     parties: [...prev.parties, {
       id: newId(),
       date: party.date,
-      start: party.start,
-      end: party.end,
       files: party.files.map((file) => ({ id: newId(), file: file.file, imageMinutes: file.imageMinutes || '' })),
     }],
   }));
-  const updateParty = (index, patch) => setProgram((prev) => ({ ...prev, parties: replaceAt(prev.parties, index, patch) }));
   const removeParty = (index) => setProgram((prev) => ({ ...prev, parties: removeAt(prev.parties, index) }));
 
   const mapParty = (partyIndex, change) => setProgram((prev) => ({
@@ -566,22 +557,23 @@ export function usePlayer() {
     files: moveItem(party.files, from, to),
   }));
 
-  // Mesaj pentru prima petrecere cu date incomplete, sau null.
-  const partyProblem = () => {
+  // Mesaj pentru prima problemă din program (zi bifată fără ore, petrecere fără dată), sau null.
+  const programProblem = () => {
+    for (const row of program.schedule) {
+      if (!row.enabled) continue;
+      const label = DAY_NAMES[row.day];
+      if (!row.open) return `${label}: alege ora de deschidere (sau debifează ziua).`;
+      if (!row.close) return `${label}: alege ora de închidere (sau debifează ziua).`;
+      if (row.open === row.close) return `${label}: ora de închidere trebuie să fie diferită de ora de deschidere.`;
+    }
     for (let i = 0; i < program.parties.length; i += 1) {
-      const party = program.parties[i];
-      const label = `Petrecerea ${i + 1}${party.date ? ` (${displayDate(party.date)})` : ''}`;
-      if (!party.date) return `${label}: alege data.`;
-      if (isManualParty(party)) continue;   // fără ore: rulează doar manual
-      if (!party.start) return `${label}: alege ora de început (sau golește și ora de sfârșit).`;
-      if (!party.end) return `${label}: alege ora de sfârșit (sau golește și ora de început).`;
-      if (partyDurationMinutes(party.start, party.end) === null) return `${label}: ora de sfârșit trebuie să fie diferită de ora de început.`;
+      if (!program.parties[i].date) return `Petrecerea ${i + 1}: alege data.`;
     }
     return null;
   };
 
   const saveProgram = async () => {
-    const problem = partyProblem();
+    const problem = programProblem();
     if (problem) {
       notify(problem, 'error');
       return;
@@ -628,10 +620,10 @@ export function usePlayer() {
     toast, closeToast,
     reload, sendCommand, startParty, startQuick, isPartySaved, uploadFiles, deleteFile, renameFile,
     createFolder, renameFolder, deleteFolder, moveFile,
-    setProgramField,
+    updateScheduleDay,
     addStopImage, updateStopImage, removeStopImage, moveStopImage,
     addDefault, updateDefault, removeDefault, moveDefault,
-    addParty, updateParty, removeParty,
+    addParty, removeParty,
     addPartyFile, updatePartyFile, removePartyFile, movePartyFile,
     saveProgram,
   };

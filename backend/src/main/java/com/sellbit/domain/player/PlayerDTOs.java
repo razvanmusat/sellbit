@@ -8,23 +8,31 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 /**
  * Structura fisierului program.json, exact cum o asteapta agentul de pe Pi4.
  * Campurile optionale lipsa nu se scriu in JSON.
+ * Programul de lucru e pe zile (schedule); o zi care lipseste din lista e inchisa.
  */
 public class PlayerDTOs {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Program(
-            String open,
-            String close,
+            List<DayHours> schedule,
             String stopImage,
             List<StopItem> stopImages,
             @JsonProperty("default") List<DefaultItem> defaultClips,
             List<Party> parties
     ) {
         /** Forma veche, cu o singura poza de fundal (stopImage) si fara lista stopImages. */
-        public Program(String open, String close, String stopImage, List<DefaultItem> defaultClips, List<Party> parties) {
-            this(open, close, stopImage, null, defaultClips, parties);
+        public Program(List<DayHours> schedule, String stopImage, List<DefaultItem> defaultClips, List<Party> parties) {
+            this(schedule, stopImage, null, defaultClips, parties);
         }
     }
+
+    /** Programul unei zile: day = 1 (luni) ... 7 (duminica); close mai mic decat open = trece peste miezul noptii. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record DayHours(
+            Integer day,
+            String open,
+            String close
+    ) {}
 
     /** Poza de fundal din lista stopImages; imageSeconds = cat sta pe ecran (lipsa = valoarea implicita a agentului). */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -36,7 +44,6 @@ public class PlayerDTOs {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record DefaultItem(
             String file,
-            List<Integer> days,
             Integer order,
             Integer imageSeconds
     ) {}
@@ -44,8 +51,6 @@ public class PlayerDTOs {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Party(
             String date,
-            String start,
-            Integer durationMinutes,
             List<PartyFile> files
     ) {}
 
@@ -57,7 +62,8 @@ public class PlayerDTOs {
     ) {}
 
     /**
-     * party = id-ul petrecerii ("YYYY-MM-DD HH:MM": data si ora de inceput), folosit doar de comanda "party";
+     * party = id-ul petrecerii ("YYYY-MM-DD #N": N = a cata petrecere din ziua aceea, in ordinea din program),
+     * folosit doar de comanda "party";
      * files = fisierele rularii rapide, folosite doar de comanda "quick".
      */
     public record CommandRequest(String command, String party, List<QuickFile> files) {
@@ -100,4 +106,11 @@ public class PlayerDTOs {
      * message = codul erorii cand synced e false.
      */
     public record RenameResult(String fileName, boolean programUpdated, boolean synced, String message) {}
+
+    /**
+     * Rezultatul stergerii unui fisier: programUpdated = fisierul era folosit in program si a fost scos de acolo
+     * (din clipurile implicite, din petreceri, din pozele de fundal); synced = agentul a primit /sync
+     * (relevant doar cand programUpdated e true); message = codul erorii cand synced e false.
+     */
+    public record DeleteResult(boolean programUpdated, boolean synced, String message) {}
 }

@@ -39,6 +39,12 @@ public class PlayerController {
         return ResponseEntity.ok(playerService.renameFile(request));
     }
 
+    @PreAuthorize("hasAuthority('100')")
+    @DeleteMapping("/files")
+    public ResponseEntity<PlayerDTOs.DeleteResult> deleteFile(@RequestParam("fileName") String fileName) {
+        return ResponseEntity.ok(playerService.deleteFile(fileName));
+    }
+
     @PreAuthorize("hasAnyAuthority('50', '100')")
     @GetMapping("/folders")
     public ResponseEntity<PlayerDTOs.FolderState> getFolders() {

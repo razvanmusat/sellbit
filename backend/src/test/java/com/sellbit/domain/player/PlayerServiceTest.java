@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sellbit.domain.player.PlayerDTOs.CommandRequest;
+import com.sellbit.domain.player.PlayerDTOs.DayHours;
 import com.sellbit.domain.player.PlayerDTOs.DefaultItem;
 import com.sellbit.domain.player.PlayerDTOs.Party;
 import com.sellbit.domain.player.PlayerDTOs.PartyFile;
@@ -85,22 +86,35 @@ class PlayerServiceTest {
         return new PlayerService(tempDir.toString(), "http://127.0.0.1:1", mapper, 1, 0);
     }
 
+    /** Acelasi program in toate cele 7 zile. */
+    private static List<DayHours> week(String open, String close) {
+        List<DayHours> days = new ArrayList<>();
+        for (int day = 1; day <= 7; day++) {
+            days.add(new DayHours(day, open, close));
+        }
+        return days;
+    }
+
     private Program validProgram() {
         return new Program(
-                "09:00", "20:00", "stop.jpg",
-                List.of(new DefaultItem("uuid1__a.mp4", List.of(1, 2, 3), 1, null),
-                        new DefaultItem("uuid2__b.jpg", List.of(1), 2, 10)),
-                List.of(new Party("2026-12-05", "15:00", 150,
+                List.of(new DayHours(1, "09:00", "20:00"), new DayHours(6, "22:00", "02:00")), "stop.jpg",
+                List.of(new DefaultItem("uuid1__a.mp4", 1, null),
+                        new DefaultItem("uuid2__b.jpg", 2, 10)),
+                List.of(new Party("2026-12-05",
                         List.of(new PartyFile("uuid3__p1.mp4", 1, null),
                                 new PartyFile("uuid4__p2.png", 2, 8)))));
     }
 
     private Program withDefault(DefaultItem item) {
-        return new Program("09:00", "20:00", null, List.of(item), List.of());
+        return new Program(week("09:00", "20:00"), null, List.of(item), List.of());
     }
 
     private Program withParty(Party party) {
-        return new Program("09:00", "20:00", null, List.of(), List.of(party));
+        return new Program(week("09:00", "20:00"), null, List.of(), List.of(party));
+    }
+
+    private Program withSchedule(List<DayHours> schedule) {
+        return new Program(schedule, null, List.of(), List.of());
     }
 
     private String errorOf(Runnable action) {
@@ -122,8 +136,7 @@ class PlayerServiceTest {
     void getProgram_Missing_ReturnsEmpty() {
         Program program = service.getProgram();
 
-        assertNull(program.open());
-        assertNull(program.close());
+        assertTrue(program.schedule().isEmpty());
         assertNull(program.stopImage());
         assertTrue(program.defaultClips().isEmpty());
         assertTrue(program.parties().isEmpty());
@@ -136,14 +149,13 @@ class PlayerServiceTest {
 
         Program program = service.getProgram();
 
-        assertEquals("09:00", program.open());
-        assertEquals("20:00", program.close());
+        assertEquals(List.of(new DayHours(1, "09:00", "20:00"), new DayHours(6, "22:00", "02:00")), program.schedule());
         assertEquals("stop.jpg", program.stopImage());
         assertEquals(2, program.defaultClips().size());
         assertEquals("uuid2__b.jpg", program.defaultClips().get(1).file());
         assertEquals(10, program.defaultClips().get(1).imageSeconds());
         assertEquals(1, program.parties().size());
-        assertEquals(150, program.parties().get(0).durationMinutes());
+        assertEquals("2026-12-05", program.parties().get(0).date());
         assertEquals(8, program.parties().get(0).files().get(1).imageSeconds());
     }
 
@@ -159,13 +171,28 @@ class PlayerServiceTest {
     @DisplayName("getProgram - ignora campuri necunoscute si completeaza listele lipsa")
     void getProgram_UnknownFieldsAndMissingLists() throws IOException {
         Files.writeString(tempDir.resolve("player/program.json"),
-                "{\"open\":\"08:00\",\"close\":\"18:00\",\"altceva\":1}");
+                "{\"schedule\":[{\"day\":2,\"open\":\"08:00\",\"close\":\"18:00\"}],\"altceva\":1}");
 
         Program program = service.getProgram();
 
-        assertEquals("08:00", program.open());
+        assertEquals(List.of(new DayHours(2, "08:00", "18:00")), program.schedule());
         assertTrue(program.defaultClips().isEmpty());
         assertTrue(program.parties().isEmpty());
+    }
+
+    @Test
+    @DisplayName("getProgram - program vechi (open/close unice, days pe clip, petrecere cu ora): programul de lucru devine valabil in toate zilele")
+    void getProgram_LegacyFormat() throws IOException {
+        Files.writeString(tempDir.resolve("player/program.json"),
+                "{\"open\":\"08:00\",\"close\":\"18:00\","
+                + "\"default\":[{\"file\":\"a.mp4\",\"days\":[1,2],\"order\":1}],"
+                + "\"parties\":[{\"date\":\"2026-12-05\",\"start\":\"15:00\",\"durationMinutes\":60,\"files\":[{\"file\":\"p.mp4\",\"order\":1}]}]}");
+
+        Program program = service.getProgram();
+
+        assertEquals(week("08:00", "18:00"), program.schedule());
+        assertEquals("a.mp4", program.defaultClips().get(0).file());
+        assertEquals("2026-12-05", program.parties().get(0).date());
     }
 
     // ------------------------------------------------------------ saveProgram
@@ -180,15 +207,22 @@ class PlayerServiceTest {
         assertTrue(requests.contains("POST /sync"));
 
         JsonNode json = mapper.readTree(Files.readString(tempDir.resolve("player/program.json")));
-        assertEquals("09:00", json.get("open").asText());
+        assertFalse(json.has("open"));
+        assertFalse(json.has("close"));
+        assertEquals(2, json.get("schedule").size());
+        assertEquals(1, json.get("schedule").get(0).get("day").asInt());
+        assertEquals("09:00", json.get("schedule").get(0).get("open").asText());
+        assertEquals("02:00", json.get("schedule").get(1).get("close").asText());
         assertEquals("stop.jpg", json.get("stopImage").asText());
         assertTrue(json.has("default"));
         assertFalse(json.has("defaultClips"));
         assertEquals("uuid1__a.mp4", json.get("default").get(0).get("file").asText());
         assertFalse(json.get("default").get(0).has("imageSeconds"));
+        assertFalse(json.get("default").get(0).has("days"));
         assertEquals(10, json.get("default").get(1).get("imageSeconds").asInt());
         assertEquals("2026-12-05", json.get("parties").get(0).get("date").asText());
-        assertEquals(150, json.get("parties").get(0).get("durationMinutes").asInt());
+        assertFalse(json.get("parties").get(0).has("start"));
+        assertFalse(json.get("parties").get(0).has("durationMinutes"));
         assertEquals("uuid4__p2.png", json.get("parties").get(0).get("files").get(1).get("file").asText());
     }
 
@@ -196,11 +230,12 @@ class PlayerServiceTest {
     @DisplayName("saveProgram - nu lasa fisier temporar si suprascrie varianta veche")
     void saveProgram_NoTmpLeftAndOverwrites() throws IOException {
         service.saveProgram(validProgram());
-        service.saveProgram(new Program("10:00", "21:00", null, List.of(), List.of()));
+        service.saveProgram(new Program(week("10:00", "21:00"), null, List.of(), List.of()));
 
         assertFalse(Files.exists(tempDir.resolve("player/.program.json.tmp")));
         JsonNode json = mapper.readTree(Files.readString(tempDir.resolve("player/program.json")));
-        assertEquals("10:00", json.get("open").asText());
+        assertEquals(7, json.get("schedule").size());
+        assertEquals("10:00", json.get("schedule").get(0).get("open").asText());
         assertFalse(json.has("stopImage"));
         assertEquals(0, json.get("default").size());
         assertEquals(0, json.get("parties").size());
@@ -229,17 +264,29 @@ class PlayerServiceTest {
     }
 
     @Test
-    @DisplayName("saveProgram - sorteaza si deduplica zilele")
-    void saveProgram_NormalizesDays() {
-        service.saveProgram(withDefault(new DefaultItem("a.mp4", List.of(5, 1, 5, 3), null, null)));
+    @DisplayName("saveProgram - programul de lucru se scrie ordonat dupa zi; zilele lipsa raman inchise")
+    void saveProgram_ScheduleSortedByDay() {
+        service.saveProgram(withSchedule(List.of(new DayHours(5, "10:00", "18:00"), new DayHours(1, "09:00", "17:00"))));
 
-        assertEquals(List.of(1, 3, 5), service.getProgram().defaultClips().get(0).days());
+        assertEquals(List.of(new DayHours(1, "09:00", "17:00"), new DayHours(5, "10:00", "18:00")),
+                service.getProgram().schedule());
+    }
+
+    @Test
+    @DisplayName("saveProgram - nicio zi lucratoare (lista goala) e valid: playerul ramane inchis")
+    void saveProgram_EmptyScheduleAllowed() throws IOException {
+        service.saveProgram(withSchedule(List.of()));
+
+        JsonNode json = mapper.readTree(Files.readString(tempDir.resolve("player/program.json")));
+        assertTrue(json.get("schedule").isArray());
+        assertEquals(0, json.get("schedule").size());
+        assertTrue(service.getProgram().schedule().isEmpty());
     }
 
     @Test
     @DisplayName("saveProgram - lista stopImages se scrie cu secunde si inlocuieste stopImage")
     void saveProgram_StopImagesListWritten() throws Exception {
-        service.saveProgram(new Program("09:00", "20:00", "vechi.jpg",
+        service.saveProgram(new Program(week("09:00", "20:00"), "vechi.jpg",
                 List.of(new com.sellbit.domain.player.PlayerDTOs.StopItem("a.jpg", 30),
                         new com.sellbit.domain.player.PlayerDTOs.StopItem("b.png", null)),
                 List.of(), List.of()));
@@ -256,16 +303,16 @@ class PlayerServiceTest {
     @Test
     @DisplayName("saveProgram - stopImages respinge nume invalid si secunde <= 0")
     void saveProgram_StopImagesInvalid() {
-        assertThrows(RuntimeException.class, () -> service.saveProgram(new Program("09:00", "20:00", null,
+        assertThrows(RuntimeException.class, () -> service.saveProgram(new Program(week("09:00", "20:00"), null,
                 List.of(new com.sellbit.domain.player.PlayerDTOs.StopItem("a/b.jpg", null)), List.of(), List.of())));
-        assertThrows(RuntimeException.class, () -> service.saveProgram(new Program("09:00", "20:00", null,
+        assertThrows(RuntimeException.class, () -> service.saveProgram(new Program(week("09:00", "20:00"), null,
                 List.of(new com.sellbit.domain.player.PlayerDTOs.StopItem("a.jpg", 0)), List.of(), List.of())));
     }
 
     @Test
     @DisplayName("saveProgram - stopImage gol se omite")
     void saveProgram_BlankStopImageOmitted() {
-        service.saveProgram(new Program("09:00", "20:00", "  ", List.of(), List.of()));
+        service.saveProgram(new Program(week("09:00", "20:00"), "  ", List.of(), List.of()));
 
         assertNull(service.getProgram().stopImage());
     }
@@ -277,15 +324,28 @@ class PlayerServiceTest {
     }
 
     @Test
-    @DisplayName("saveProgram - ore invalide")
+    @DisplayName("saveProgram - ore invalide in programul de lucru")
     void saveProgram_InvalidTimes() {
         for (String bad : new String[] {null, "", "9:00", "24:00", "12:60", "ab:cd", "09:00:00"}) {
             assertEquals("ERROR.PLAYER.INVALID_TIME",
-                    errorOf(() -> service.saveProgram(new Program(bad, "20:00", null, List.of(), List.of()))),
+                    errorOf(() -> service.saveProgram(withSchedule(List.of(new DayHours(1, bad, "20:00"))))),
                     "open=" + bad);
             assertEquals("ERROR.PLAYER.INVALID_TIME",
-                    errorOf(() -> service.saveProgram(new Program("09:00", bad, null, List.of(), List.of()))),
+                    errorOf(() -> service.saveProgram(withSchedule(List.of(new DayHours(1, "09:00", bad))))),
                     "close=" + bad);
+        }
+    }
+
+    @Test
+    @DisplayName("saveProgram - programul de lucru: zi invalida, repetata sau lipsa")
+    void saveProgram_InvalidSchedule() {
+        List<DayHours> withNull = new ArrayList<>();
+        withNull.add(null);
+        for (List<DayHours> bad : java.util.Arrays.asList(null, withNull,
+                List.of(new DayHours(null, "09:00", "20:00")), List.of(new DayHours(0, "09:00", "20:00")),
+                List.of(new DayHours(8, "09:00", "20:00")), List.of(new DayHours(-1, "09:00", "20:00")),
+                List.of(new DayHours(2, "09:00", "20:00"), new DayHours(2, "10:00", "21:00")))) {
+            assertEquals("ERROR.PLAYER.INVALID_DAYS", errorOf(() -> service.saveProgram(withSchedule(bad))), "schedule=" + bad);
         }
     }
 
@@ -294,15 +354,15 @@ class PlayerServiceTest {
     void saveProgram_InvalidFileNames() {
         for (String bad : new String[] {null, "", "  ", "a/b.mp4", "../x.mp4", ".ascuns.mp4"}) {
             assertEquals("ERROR.PLAYER.INVALID_FILE_NAME",
-                    errorOf(() -> service.saveProgram(withDefault(new DefaultItem(bad, List.of(1), null, null)))),
+                    errorOf(() -> service.saveProgram(withDefault(new DefaultItem(bad, null, null)))),
                     "default=" + bad);
             assertEquals("ERROR.PLAYER.INVALID_FILE_NAME",
                     errorOf(() -> service.saveProgram(withParty(
-                            new Party("2026-12-05", "15:00", 150, List.of(new PartyFile(bad, null, null)))))),
+                            new Party("2026-12-05", List.of(new PartyFile(bad, null, null)))))),
                     "party=" + bad);
         }
         assertEquals("ERROR.PLAYER.INVALID_FILE_NAME",
-                errorOf(() -> service.saveProgram(new Program("09:00", "20:00", "a/b.jpg", List.of(), List.of()))));
+                errorOf(() -> service.saveProgram(new Program(week("09:00", "20:00"), "a/b.jpg", List.of(), List.of()))));
     }
 
     @Test
@@ -311,29 +371,17 @@ class PlayerServiceTest {
         List<DefaultItem> defaults = new ArrayList<>();
         defaults.add(null);
         assertEquals("ERROR.PLAYER.INVALID_FILE_NAME",
-                errorOf(() -> service.saveProgram(new Program("09:00", "20:00", null, defaults, List.of()))));
+                errorOf(() -> service.saveProgram(new Program(week("09:00", "20:00"), null, defaults, List.of()))));
 
         List<Party> parties = new ArrayList<>();
         parties.add(null);
         assertEquals("ERROR.PLAYER.INVALID_DATE",
-                errorOf(() -> service.saveProgram(new Program("09:00", "20:00", null, List.of(), parties))));
+                errorOf(() -> service.saveProgram(new Program(week("09:00", "20:00"), null, List.of(), parties))));
 
         List<PartyFile> files = new ArrayList<>();
         files.add(null);
         assertEquals("ERROR.PLAYER.INVALID_FILE_NAME",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", 150, files)))));
-    }
-
-    @Test
-    @DisplayName("saveProgram - zile invalide la clipurile implicite")
-    void saveProgram_InvalidDays() {
-        List<Integer> withNull = new ArrayList<>();
-        withNull.add(null);
-        for (List<Integer> bad : java.util.Arrays.asList(null, List.<Integer>of(), List.of(0), List.of(8), List.of(-1), withNull)) {
-            assertEquals("ERROR.PLAYER.INVALID_DAYS",
-                    errorOf(() -> service.saveProgram(withDefault(new DefaultItem("a.mp4", bad, null, null)))),
-                    "days=" + bad);
-        }
+                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", files)))));
     }
 
     @Test
@@ -341,35 +389,27 @@ class PlayerServiceTest {
     void saveProgram_InvalidImageSeconds() {
         for (int bad : new int[] {0, -5}) {
             assertEquals("ERROR.PLAYER.INVALID_IMAGE_SECONDS",
-                    errorOf(() -> service.saveProgram(withDefault(new DefaultItem("a.jpg", List.of(1), null, bad)))));
+                    errorOf(() -> service.saveProgram(withDefault(new DefaultItem("a.jpg", null, bad)))));
             assertEquals("ERROR.PLAYER.INVALID_IMAGE_SECONDS",
                     errorOf(() -> service.saveProgram(withParty(
-                            new Party("2026-12-05", "15:00", 150, List.of(new PartyFile("a.jpg", null, bad)))))));
+                            new Party("2026-12-05", List.of(new PartyFile("a.jpg", null, bad)))))));
         }
     }
 
     @Test
-    @DisplayName("saveProgram - petrecere: data, ora, durata, fisiere")
+    @DisplayName("saveProgram - petrecere: data si fisiere")
     void saveProgram_InvalidParty() {
         List<PartyFile> files = List.of(new PartyFile("a.mp4", 1, null));
 
         for (String bad : new String[] {null, "", "05-12-2026", "2026-13-01", "2026-02-30"}) {
             assertEquals("ERROR.PLAYER.INVALID_DATE",
-                    errorOf(() -> service.saveProgram(withParty(new Party(bad, "15:00", 150, files)))),
+                    errorOf(() -> service.saveProgram(withParty(new Party(bad, files)))),
                     "date=" + bad);
         }
-        assertEquals("ERROR.PLAYER.INVALID_TIME",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "25:00", 150, files)))));
-        assertEquals("ERROR.PLAYER.INVALID_DURATION",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", null, files)))));
-        assertEquals("ERROR.PLAYER.INVALID_DURATION",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", 0, files)))));
-        assertEquals("ERROR.PLAYER.INVALID_DURATION",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", -10, files)))));
         assertEquals("ERROR.PLAYER.PARTY_FILES_REQUIRED",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", 150, null)))));
+                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", null)))));
         assertEquals("ERROR.PLAYER.PARTY_FILES_REQUIRED",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", 150, List.of())))));
+                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", List.of())))));
     }
 
     @Test
@@ -380,7 +420,7 @@ class PlayerServiceTest {
         requests.clear();
 
         assertThrows(RuntimeException.class,
-                () -> service.saveProgram(new Program("99:99", "20:00", null, List.of(), List.of())));
+                () -> service.saveProgram(new Program(List.of(new DayHours(1, "99:99", "20:00")), null, List.of(), List.of())));
 
         assertEquals(before, Files.readString(tempDir.resolve("player/program.json")));
         assertTrue(requests.isEmpty());
@@ -389,7 +429,7 @@ class PlayerServiceTest {
     @Test
     @DisplayName("saveProgram - liste null devin liste goale in fisier")
     void saveProgram_NullListsBecomeEmpty() throws IOException {
-        service.saveProgram(new Program("09:00", "20:00", null, null, null));
+        service.saveProgram(new Program(week("09:00", "20:00"), null, null, null));
 
         JsonNode json = mapper.readTree(Files.readString(tempDir.resolve("player/program.json")));
         assertTrue(json.get("default").isArray());
@@ -591,9 +631,9 @@ class PlayerServiceTest {
     @DisplayName("renameFile - pastreaza UUID si extensia, actualizeaza programul si anunta agentul")
     void renameFile_updatesFileAndProgram() throws IOException {
         Path player = playerDirWith("abc__vechi.mp4");
-        service.saveProgram(new Program("09:00", "20:00", "abc__vechi.mp4",
-                List.of(new DefaultItem("abc__vechi.mp4", List.of(1), 1, null)),
-                List.of(new Party("2026-12-05", "15:00", 60, List.of(new PartyFile("abc__vechi.mp4", 1, null))))));
+        service.saveProgram(new Program(week("09:00", "20:00"), "abc__vechi.mp4",
+                List.of(new DefaultItem("abc__vechi.mp4", 1, null)),
+                List.of(new Party("2026-12-05", List.of(new PartyFile("abc__vechi.mp4", 1, null))))));
         requests.clear();
 
         PlayerDTOs.RenameResult result = service.renameFile(new PlayerDTOs.RenameRequest("abc__vechi.mp4", "Nume nou"));
@@ -625,8 +665,8 @@ class PlayerServiceTest {
     @DisplayName("renameFile - fisier nefolosit in program: nu scrie programul si nu cheama agentul")
     void renameFile_unreferencedFile_noSync() throws IOException {
         Path player = playerDirWith("abc__vechi.mp4", "xyz__alt.mp4");
-        service.saveProgram(new Program("09:00", "20:00", null,
-                List.of(new DefaultItem("xyz__alt.mp4", List.of(1), 1, null)), List.of()));
+        service.saveProgram(new Program(week("09:00", "20:00"), null,
+                List.of(new DefaultItem("xyz__alt.mp4", 1, null)), List.of()));
         requests.clear();
         byte[] before = Files.readAllBytes(player.resolve("program.json"));
 
@@ -643,8 +683,8 @@ class PlayerServiceTest {
     @DisplayName("renameFile - agentul nu raspunde: fisierul si programul sunt redenumite, synced=false")
     void renameFile_agentDown_programStillUpdated() throws IOException {
         Path player = playerDirWith("abc__vechi.mp4");
-        service.saveProgram(new Program("09:00", "20:00", null,
-                List.of(new DefaultItem("abc__vechi.mp4", List.of(1), 1, null)), List.of()));
+        service.saveProgram(new Program(week("09:00", "20:00"), null,
+                List.of(new DefaultItem("abc__vechi.mp4", 1, null)), List.of()));
         syncStatus = 500;
 
         PlayerDTOs.RenameResult result = service.renameFile(new PlayerDTOs.RenameRequest("abc__vechi.mp4", "nou"));
@@ -689,38 +729,191 @@ class PlayerServiceTest {
         assertFalse(Files.exists(player.resolve("abc__nou.mp4")));
     }
 
+    // ------------------------------------------------------------ stergere fisier
+
+    private JsonNode programJson() throws IOException {
+        return mapper.readTree(Files.readAllBytes(tempDir.resolve("player/program.json")));
+    }
+
+    @Test
+    @DisplayName("deleteFile - scoate fisierul din clipuri implicite, petreceri si poze de fundal, il sterge si anunta agentul")
+    void deleteFile_removesFromProgramAndSyncs() throws IOException {
+        Path player = playerDirWith("abc__x.mp4", "def__y.mp4");
+        service.saveProgram(new Program(week("09:00", "20:00"), null,
+                List.of(new PlayerDTOs.StopItem("abc__x.mp4", null), new PlayerDTOs.StopItem("def__y.mp4", 5)),
+                List.of(new DefaultItem("abc__x.mp4", 1, null), new DefaultItem("def__y.mp4", 2, null)),
+                List.of(new Party("2026-12-05", List.of(new PartyFile("abc__x.mp4", 1, null), new PartyFile("def__y.mp4", 2, null))))));
+        requests.clear();
+
+        PlayerDTOs.DeleteResult result = service.deleteFile("abc__x.mp4");
+
+        assertTrue(result.programUpdated());
+        assertTrue(result.synced());
+        assertNull(result.message());
+        assertFalse(Files.exists(player.resolve("abc__x.mp4")));
+        assertTrue(Files.exists(player.resolve("def__y.mp4")));
+        JsonNode json = programJson();
+        assertEquals(1, json.get("stopImages").size());
+        assertEquals("def__y.mp4", json.get("stopImages").get(0).get("file").asText());
+        assertEquals(1, json.get("default").size());
+        assertEquals("def__y.mp4", json.get("default").get(0).get("file").asText());
+        assertEquals(1, json.get("parties").get(0).get("files").size());
+        assertEquals("def__y.mp4", json.get("parties").get(0).get("files").get(0).get("file").asText());
+        assertEquals(7, json.get("schedule").size());
+        assertEquals(List.of("POST /sync"), requests);
+    }
+
+    @Test
+    @DisplayName("deleteFile - petrecerea ramasa fara fisiere se sterge si ea")
+    void deleteFile_partyLeftEmptyIsRemoved() throws IOException {
+        playerDirWith("abc__x.mp4", "def__y.mp4");
+        service.saveProgram(withParty(new Party("2026-12-05", List.of(new PartyFile("abc__x.mp4", 1, null)))));
+        service.saveProgram(new Program(week("09:00", "20:00"), null, List.of(),
+                List.of(new Party("2026-12-05", List.of(new PartyFile("abc__x.mp4", 1, null))),
+                        new Party("2026-12-05", List.of(new PartyFile("def__y.mp4", 1, null))))));
+
+        service.deleteFile("abc__x.mp4");
+
+        JsonNode parties = programJson().get("parties");
+        assertEquals(1, parties.size());
+        assertEquals("def__y.mp4", parties.get(0).get("files").get(0).get("file").asText());
+    }
+
+    @Test
+    @DisplayName("deleteFile - ultima poza de fundal scoasa: stopImages dispare din JSON")
+    void deleteFile_lastStopImageOmitted() throws IOException {
+        playerDirWith("abc__x.jpg");
+        service.saveProgram(new Program(week("09:00", "20:00"), null,
+                List.of(new PlayerDTOs.StopItem("abc__x.jpg", null)), List.of(), List.of()));
+
+        service.deleteFile("abc__x.jpg");
+
+        assertFalse(programJson().has("stopImages"));
+        assertNull(service.getProgram().stopImage());
+    }
+
+    @Test
+    @DisplayName("deleteFile - forma veche a pozei de fundal (stopImage) se goleste")
+    void deleteFile_legacyStopImageCleared() throws IOException {
+        playerDirWith("abc__x.jpg");
+        service.saveProgram(new Program(week("09:00", "20:00"), "abc__x.jpg", List.of(), List.of()));
+
+        service.deleteFile("abc__x.jpg");
+
+        assertFalse(programJson().has("stopImage"));
+    }
+
+    @Test
+    @DisplayName("deleteFile - fisier nefolosit in program: se sterge, programul ramane neschimbat si agentul nu e chemat")
+    void deleteFile_unreferencedFile_noSync() throws IOException {
+        Path player = playerDirWith("abc__x.mp4", "def__y.mp4");
+        service.saveProgram(withDefault(new DefaultItem("def__y.mp4", 1, null)));
+        requests.clear();
+        byte[] before = Files.readAllBytes(player.resolve("program.json"));
+
+        PlayerDTOs.DeleteResult result = service.deleteFile("abc__x.mp4");
+
+        assertFalse(result.programUpdated());
+        assertFalse(result.synced());
+        assertFalse(Files.exists(player.resolve("abc__x.mp4")));
+        assertTrue(requests.isEmpty());
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(player.resolve("program.json"))));
+    }
+
+    @Test
+    @DisplayName("deleteFile - fara program.json: fisierul se sterge")
+    void deleteFile_noProgramFile() throws IOException {
+        Path player = playerDirWith("abc__x.mp4");
+
+        PlayerDTOs.DeleteResult result = service.deleteFile("abc__x.mp4");
+
+        assertFalse(result.programUpdated());
+        assertFalse(Files.exists(player.resolve("abc__x.mp4")));
+        assertFalse(Files.exists(player.resolve("program.json")));
+    }
+
+    @Test
+    @DisplayName("deleteFile - agentul nu raspunde: fisierul si programul sunt curatate, synced=false")
+    void deleteFile_agentDown_programStillCleaned() throws IOException {
+        Path player = playerDirWith("abc__x.mp4");
+        service.saveProgram(withDefault(new DefaultItem("abc__x.mp4", 1, null)));
+        syncStatus = 500;
+
+        PlayerDTOs.DeleteResult result = service.deleteFile("abc__x.mp4");
+
+        assertTrue(result.programUpdated());
+        assertFalse(result.synced());
+        assertEquals("ERROR.PLAYER.AGENT_ERROR", result.message());
+        assertFalse(Files.exists(player.resolve("abc__x.mp4")));
+        assertEquals(0, programJson().get("default").size());
+    }
+
+    @Test
+    @DisplayName("deleteFile - program vechi (open/close, days): se rescrie in formatul nou fara fisierul sters")
+    void deleteFile_legacyProgramRewritten() throws IOException {
+        Path player = playerDirWith("abc__x.mp4");
+        Files.writeString(player.resolve("program.json"),
+                "{\"open\":\"08:00\",\"close\":\"18:00\",\"default\":[{\"file\":\"abc__x.mp4\",\"days\":[1],\"order\":1}]}");
+
+        PlayerDTOs.DeleteResult result = service.deleteFile("abc__x.mp4");
+
+        assertTrue(result.programUpdated());
+        JsonNode json = programJson();
+        assertFalse(json.has("open"));
+        assertEquals(7, json.get("schedule").size());
+        assertEquals("08:00", json.get("schedule").get(3).get("open").asText());
+        assertEquals(0, json.get("default").size());
+    }
+
+    @Test
+    @DisplayName("deleteFile - nume invalide sau fisier inexistent: eroare, nimic nu se schimba")
+    void deleteFile_invalidInputs() throws IOException {
+        Path player = playerDirWith("abc__x.mp4");
+        service.saveProgram(withDefault(new DefaultItem("abc__x.mp4", 1, null)));
+        byte[] before = Files.readAllBytes(player.resolve("program.json"));
+
+        for (String bad : new String[] {null, "", "  ", "../abc__x.mp4", "a/b.mp4", ".folders.json", "program.json"}) {
+            assertEquals("ERROR.UPLOAD.INVALID_NAME", errorOf(() -> service.deleteFile(bad)), "name=" + bad);
+        }
+        assertEquals("ERROR.UPLOAD.NOT_FOUND", errorOf(() -> service.deleteFile("lipsa__x.mp4")));
+        assertTrue(Files.exists(player.resolve("abc__x.mp4")));
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(player.resolve("program.json"))));
+    }
+
+    @Test
+    @DisplayName("deleteFile - program.json ilizibil: eroare, fisierul ramane")
+    void deleteFile_unreadableProgram_keepsFile() throws IOException {
+        Path player = playerDirWith("abc__x.mp4");
+        Files.writeString(player.resolve("program.json"), "nu e json");
+
+        assertEquals("ERROR.PLAYER.PROGRAM_UNREADABLE", errorOf(() -> service.deleteFile("abc__x.mp4")));
+        assertTrue(Files.exists(player.resolve("abc__x.mp4")));
+    }
+
+    @Test
+    @DisplayName("deleteFile - atribuirea de folder a fisierului sters dispare")
+    void deleteFile_dropsFolderAssignment() throws IOException {
+        playerDirWith("abc__x.mp4", "def__y.mp4");
+        service.createFolder(new PlayerDTOs.FolderRequest("F", null));
+
+        service.deleteFile("abc__x.mp4");
+
+        PlayerDTOs.FolderState state = service.getFolders();
+        assertFalse(state.assignments().containsKey("abc__x.mp4"));
+        assertTrue(state.assignments().containsKey("def__y.mp4"));
+    }
+
     // ------------------------------------------------------------ comanda party
 
     @Test
-    @DisplayName("saveProgram - petrecere fara ore (start si durata null): se salveaza, fara start/durationMinutes in JSON")
-    void saveProgram_PartyWithoutTimes_Saved() throws IOException {
-        service.saveProgram(withParty(new Party("2026-12-05", null, null, List.of(new PartyFile("a.mp4", 1, null)))));
+    @DisplayName("saveProgram - petrecerea are doar data: fara start/durationMinutes in JSON")
+    void saveProgram_PartyWithOnlyDate_Saved() throws IOException {
+        service.saveProgram(withParty(new Party("2026-12-05", List.of(new PartyFile("a.mp4", 1, null)))));
 
         Party saved = service.getProgram().parties().get(0);
         assertEquals("2026-12-05", saved.date());
-        assertEquals(null, saved.start());
-        assertEquals(null, saved.durationMinutes());
         String json = Files.readString(tempDir.resolve("player").resolve("program.json"));
         assertTrue(!json.contains("\"start\"") && !json.contains("durationMinutes"));
-    }
-
-    @Test
-    @DisplayName("saveProgram - petrecere cu doar una dintre ore: eroare")
-    void saveProgram_PartyWithOnlyOneTime_Rejected() {
-        List<PartyFile> files = List.of(new PartyFile("a.mp4", 1, null));
-
-        assertEquals("ERROR.PLAYER.INVALID_TIME",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", null, 150, files)))));
-        assertEquals("ERROR.PLAYER.INVALID_DURATION",
-                errorOf(() -> service.saveProgram(withParty(new Party("2026-12-05", "15:00", null, files)))));
-    }
-
-    @Test
-    @DisplayName("command party - id fara ora (data si #N) ajunge la agent")
-    void command_Party_WithoutTime() {
-        service.command(new CommandRequest("party", "2026-12-05 #2"));
-
-        assertEquals(List.of("POST /command {\"command\":\"party\",\"party\":\"2026-12-05 #2\"}"), requests);
     }
 
     @Test
@@ -733,11 +926,11 @@ class PlayerServiceTest {
     }
 
     @Test
-    @DisplayName("command party - trimite id-ul petrecerii (data si ora de inceput) la agent")
+    @DisplayName("command party - trimite id-ul petrecerii (data si #N) la agent")
     void command_Party_Success() {
-        service.command(new CommandRequest("party", " 2026-12-05 14:00 "));
+        service.command(new CommandRequest("party", " 2026-12-05 #2 "));
 
-        assertEquals(List.of("POST /command {\"command\":\"party\",\"party\":\"2026-12-05 14:00\"}"), requests);
+        assertEquals(List.of("POST /command {\"command\":\"party\",\"party\":\"2026-12-05 #2\"}"), requests);
     }
 
     @Test
@@ -745,7 +938,8 @@ class PlayerServiceTest {
     void command_Party_Invalid() {
         for (CommandRequest bad : new CommandRequest[] {new CommandRequest("party"), new CommandRequest("party", ""),
                 new CommandRequest("party", "  "), new CommandRequest("party", "2026-12-05"),
-                new CommandRequest("party", "2026-12-05 25:00"), new CommandRequest("party", "2026-12-05 14:60"),
+                new CommandRequest("party", "2026-12-05 14:00"), new CommandRequest("party", "2026-12-05 #0"),
+                new CommandRequest("party", "2026-12-05 #"),
                 new CommandRequest("party", "x\"y")}) {
             assertEquals("ERROR.PLAYER.COMMAND_INVALID", errorOf(() -> service.command(bad)));
         }
@@ -755,7 +949,7 @@ class PlayerServiceTest {
     @Test
     @DisplayName("command - argumentul party e ignorat la celelalte comenzi")
     void command_PartyIgnoredForOtherCommands() {
-        service.command(new CommandRequest("play", "2026-12-05 14:00"));
+        service.command(new CommandRequest("play", "2026-12-05 #1"));
 
         assertEquals(List.of("POST /command {\"command\":\"play\"}"), requests);
     }
@@ -767,7 +961,7 @@ class PlayerServiceTest {
         commandBody = "{\"ok\":false,\"message\":\"petrecerea nu e in programul de pe player (salveaza programul)\"}";
 
         assertEquals("ERROR.PLAYER.COMMAND_REJECTED|petrecerea nu e in programul de pe player (salveaza programul)",
-                errorOf(() -> service.command(new CommandRequest("party", "2026-12-05 14:00"))));
+                errorOf(() -> service.command(new CommandRequest("party", "2026-12-05 #1"))));
     }
 
     // ------------------------------------------------------------ foldere (organizare)

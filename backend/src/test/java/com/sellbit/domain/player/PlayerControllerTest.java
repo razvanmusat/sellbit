@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -56,15 +57,17 @@ class PlayerControllerTest {
     @DisplayName("GET /api/player/program - Succes: campul se numeste 'default'")
     void getProgram_Success() throws Exception {
         when(playerService.getProgram()).thenReturn(new Program(
-                "09:00", "20:00", null,
-                List.of(new DefaultItem("a.mp4", List.of(1, 2), 1, null)),
+                List.of(new PlayerDTOs.DayHours(1, "09:00", "20:00"), new PlayerDTOs.DayHours(6, "22:00", "02:00")), null,
+                List.of(new DefaultItem("a.mp4", 1, null)),
                 List.of()));
 
         mockMvc.perform(get("/api/player/program"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.open").value("09:00"))
+                .andExpect(jsonPath("$.schedule[0].day").value(1))
+                .andExpect(jsonPath("$.schedule[0].open").value("09:00"))
+                .andExpect(jsonPath("$.schedule[1].close").value("02:00"))
                 .andExpect(jsonPath("$.default[0].file").value("a.mp4"))
-                .andExpect(jsonPath("$.default[0].days[1]").value(2))
+                .andExpect(jsonPath("$.default[0].days").doesNotExist())
                 .andExpect(jsonPath("$.parties").isEmpty());
     }
 
@@ -74,10 +77,10 @@ class PlayerControllerTest {
         when(playerService.saveProgram(any())).thenReturn(new SaveResult(true, null));
 
         String body = """
-                {"open":"09:00","close":"20:00","stopImage":"s.jpg",
-                 "default":[{"file":"a.mp4","days":[1,2,3],"order":1}],
-                 "parties":[{"date":"2026-12-05","start":"15:00","durationMinutes":150,
-                             "files":[{"file":"p.mp4","order":1}]}]}
+                {"schedule":[{"day":1,"open":"09:00","close":"20:00"},{"day":6,"open":"22:00","close":"02:00"}],
+                 "stopImage":"s.jpg",
+                 "default":[{"file":"a.mp4","order":1}],
+                 "parties":[{"date":"2026-12-05","files":[{"file":"p.mp4","order":1}]}]}
                 """;
 
         mockMvc.perform(put("/api/player/program").contentType(MediaType.APPLICATION_JSON).content(body))
@@ -89,7 +92,9 @@ class PlayerControllerTest {
         Program sent = captor.getValue();
         org.junit.jupiter.api.Assertions.assertEquals("s.jpg", sent.stopImage());
         org.junit.jupiter.api.Assertions.assertEquals("a.mp4", sent.defaultClips().get(0).file());
-        org.junit.jupiter.api.Assertions.assertEquals(150, sent.parties().get(0).durationMinutes());
+        org.junit.jupiter.api.Assertions.assertEquals(2, sent.schedule().size());
+        org.junit.jupiter.api.Assertions.assertEquals("22:00", sent.schedule().get(1).open());
+        org.junit.jupiter.api.Assertions.assertEquals("2026-12-05", sent.parties().get(0).date());
     }
 
     @Test
@@ -212,17 +217,46 @@ class PlayerControllerTest {
     }
 
     @Test
+    @DisplayName("DELETE /api/player/files - Succes: trimite numele fisierului, intoarce rezultatul")
+    void deleteFile_Success() throws Exception {
+        when(playerService.deleteFile("abc__x.mp4")).thenReturn(new PlayerDTOs.DeleteResult(true, true, null));
+
+        mockMvc.perform(delete("/api/player/files").param("fileName", "abc__x.mp4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.programUpdated").value(true))
+                .andExpect(jsonPath("$.synced").value(true));
+
+        verify(playerService).deleteFile("abc__x.mp4");
+    }
+
+    @Test
+    @DisplayName("DELETE /api/player/files - fisier inexistent: 400 cu codul erorii")
+    void deleteFile_NotFound() throws Exception {
+        when(playerService.deleteFile("lipsa__x.mp4")).thenThrow(new RuntimeException("ERROR.UPLOAD.NOT_FOUND"));
+
+        mockMvc.perform(delete("/api/player/files").param("fileName", "lipsa__x.mp4"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("ERROR.UPLOAD.NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("DELETE /api/player/files - fara fileName: 400")
+    void deleteFile_MissingParam() throws Exception {
+        mockMvc.perform(delete("/api/player/files")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("POST /api/player/command - party: citeste id-ul petrecerii din body")
     void command_Party() throws Exception {
         mockMvc.perform(post("/api/player/command")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"command\":\"party\",\"party\":\"2026-12-05 14:00\"}"))
+                        .content("{\"command\":\"party\",\"party\":\"2026-12-05 #1\"}"))
                 .andExpect(status().isNoContent());
 
         ArgumentCaptor<CommandRequest> captor = ArgumentCaptor.forClass(CommandRequest.class);
         verify(playerService).command(captor.capture());
         org.junit.jupiter.api.Assertions.assertEquals("party", captor.getValue().command());
-        org.junit.jupiter.api.Assertions.assertEquals("2026-12-05 14:00", captor.getValue().party());
+        org.junit.jupiter.api.Assertions.assertEquals("2026-12-05 #1", captor.getValue().party());
     }
 
     @Test
