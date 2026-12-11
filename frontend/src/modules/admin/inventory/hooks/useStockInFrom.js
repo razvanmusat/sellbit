@@ -3,6 +3,10 @@ import { useSelector, useDispatch } from 'react-redux';
 import { PurchaseService } from '../api/PurchaseService';
 import { fetchPurchaseReport } from '../store/purchasePageSlice';
 
+// Preț final per bucată după discount (valoric per bucată), rotunjit la 2 zecimale (cum se salvează în baza de date)
+export const finalPrice = (price, discountValue) =>
+    Math.round((price - (discountValue || 0)) * 100) / 100;
+
 export const useStockInForm = (warehouseId) => {
     const dispatch = useDispatch();    
     
@@ -15,6 +19,7 @@ export const useStockInForm = (warehouseId) => {
     const [selectedProduct, setSelectedProduct] = useState(null);
     const [quantity, setQuantity] = useState('');
     const [purchasePrice, setPurchasePrice] = useState('');
+    const [discount, setDiscount] = useState('');
     const [expirationDate, setExpirationDate] = useState(null);
 
     const [globalNote, setGlobalNote] = useState('');
@@ -50,6 +55,7 @@ export const useStockInForm = (warehouseId) => {
         // Resetăm input-urile liniei curente
         setQuantity('');
         setPurchasePrice('');
+        setDiscount('');
         setExpirationDate(null);
     };
 
@@ -57,6 +63,7 @@ export const useStockInForm = (warehouseId) => {
         setSelectedProduct(null);
         setQuantity('');
         setPurchasePrice('');
+        setDiscount('');
         setExpirationDate(null);
     };
 
@@ -65,6 +72,7 @@ export const useStockInForm = (warehouseId) => {
 
         const qtyVal = parseFloat(quantity);
         const priceVal = parseFloat(purchasePrice);
+        const discountVal = discount === '' ? 0 : parseFloat(discount);
 
         // Validări
         if (!qtyVal || qtyVal <= 0) {
@@ -76,12 +84,18 @@ export const useStockInForm = (warehouseId) => {
             return;
         }
 
+        if (isNaN(discountVal) || discountVal < 0 || discountVal > priceVal) {
+            setSnackbar({ open: true, message: "Discountul per bucată trebuie să fie între 0 și prețul introdus.", severity: 'warning' });
+            return;
+        }
+
         const newItem = {
             uniqueId: Date.now(),
             productId: selectedProduct.id,
             productName: selectedProduct.name,
             quantity: qtyVal,
-            purchasePrice: priceVal,
+            purchasePrice: finalPrice(priceVal, discountVal),
+            discount: discountVal,
             expirationDate: expirationDate ? expirationDate.format('YYYY-MM-DD') : null,
         };
 
@@ -146,6 +160,7 @@ export const useStockInForm = (warehouseId) => {
         selectedProduct,
         quantity, setQuantity,
         purchasePrice, setPurchasePrice,
+        discount, setDiscount,
         expirationDate, setExpirationDate,
         globalNote, setGlobalNote,
         pendingItems,

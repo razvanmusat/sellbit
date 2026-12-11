@@ -14,7 +14,7 @@ import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import 'dayjs/locale/ro';
 
 import ProductSearch from '../../../cashier/sales/components/common/ProductSearch';
-import { useStockInForm } from '../hooks/useStockInFrom';
+import { useStockInForm, finalPrice } from '../hooks/useStockInFrom';
 
 const StockInForm = ({ warehouseId }) => {
     
@@ -22,6 +22,7 @@ const StockInForm = ({ warehouseId }) => {
         selectedProduct,
         quantity, setQuantity,
         purchasePrice, setPurchasePrice,
+        discount, setDiscount,
         expirationDate, setExpirationDate,
         globalNote, setGlobalNote,
         pendingItems,
@@ -163,6 +164,36 @@ const StockInForm = ({ warehouseId }) => {
                                 />
                             </Box>
 
+                            {/* 3b. DISCOUNT */}
+                            <Box sx={{ width: '110px', flexShrink: 0 }}>
+                                <TextField 
+                                    label="Discount / buc."
+                                    size="small"
+                                    type="number"
+                                    fullWidth 
+                                    value={discount}
+                                    onChange={(e) => setDiscount(e.target.value)}
+                                    disabled={!selectedProduct}
+                                    sx={compactInputSx}
+                                    slotProps={{ input: { autoComplete: 'off' } }}
+                                />
+                            </Box>
+
+                            {/* 3c. PREȚ FINAL */}
+                            <Box sx={{ width: '130px', flexShrink: 0 }}>
+                                <TextField 
+                                    label="Preț final"
+                                    size="small"
+                                    fullWidth 
+                                    value={purchasePrice !== '' && !isNaN(parseFloat(purchasePrice))
+                                        ? finalPrice(parseFloat(purchasePrice), parseFloat(discount) || 0).toFixed(2)
+                                        : ''}
+                                    disabled={!selectedProduct}
+                                    sx={compactInputSx}
+                                    slotProps={{ input: { readOnly: true, tabIndex: -1, sx: { fontWeight: 'bold' } } }}
+                                />
+                            </Box>
+
                             {/* 4. CALENDAR */}
                             <Box sx={{ width: '165px', flexShrink: 0 }}>
                                 <DatePicker
@@ -227,7 +258,14 @@ const StockInForm = ({ warehouseId }) => {
                                         <TableCell align="center">{index + 1}</TableCell>
                                         <TableCell fontWeight="bold">{item.productName}</TableCell>
                                         <TableCell align="center">{item.quantity}</TableCell>
-                                        <TableCell align="right">{item.purchasePrice.toFixed(2)}</TableCell>
+                                        <TableCell align="right">
+                                            {item.purchasePrice.toFixed(2)}
+                                            {item.discount > 0 && (
+                                                <Box component="span" sx={{ display: 'block', fontSize: '0.7rem', color: 'text.secondary' }}>
+                                                    discount {item.discount} / buc.
+                                                </Box>
+                                            )}
+                                        </TableCell>
                                         <TableCell align="right" fontWeight="bold">{(item.quantity * item.purchasePrice).toFixed(2)}</TableCell>
                                         <TableCell align="center">{item.expirationDate || '-'}</TableCell>
                                         <TableCell align="center">
